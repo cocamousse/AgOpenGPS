@@ -44,7 +44,7 @@ namespace AgOpenGPS.AgOpen
             "toolStripBtnFieldTools = Field tools",
             "btnAutoSteerConfig = Steer setup",
             "btnStartAgIO = AgIO",
-            "btnAgOpenGo = Start screen",
+            "btnAgOpenGo =",
             "# Right column",
             "btnAutoSteer = Auto steer",
             "btnAutoYouTurn = Auto U-turn",
@@ -74,9 +74,9 @@ namespace AgOpenGPS.AgOpen
             "btnFieldStats = Field info",
             "btnGPSData = GPS info",
             "btnChargeStatus = Battery",
-            "btnMinimizeMainForm = Minimize",
-            "btnMaximizeMainForm = Full screen",
-            "btnShutdown = Close",
+            "btnMinimizeMainForm =",
+            "btnMaximizeMainForm =",
+            "btnShutdown =",
             "# Tracks menu (opened with Tracks)",
             "btnNudge = Nudge",
             "btnABDraw = Draw lines",
@@ -118,7 +118,26 @@ namespace AgOpenGPS.AgOpen
             "# Leave the words after = empty to show no label for that button.",
             "# Other screens are added at the bottom the first time they open, with",
             "# names made from the button's name in the program: change them as you like.",
+            FileVersionNote,
         };
+
+        // Marks a file that already has the obvious buttons left empty, so the
+        // one-time change below never undoes words typed back in by hand.
+        private const string FileVersionNote = "# File version 2: Close, Full screen, Minimize and GO have no label (type words after = to give them one).";
+        private const string FileVersionStart = "# File version";
+
+        // Obvious buttons that get no label (the user's choice), with the words the
+        // first version of the file gave them. A first-version file is changed once:
+        // those lines are emptied if they still have these words.
+        private static readonly Dictionary<string, string> NowUnlabelled = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            { "btnAgOpenGo", "Start screen" },
+            { "btnMinimizeMainForm", "Minimize" },
+            { "btnMaximizeMainForm", "Full screen" },
+            { "btnShutdown", "Close" },
+        };
+
+        private static bool upgradeChecked;
 
         /// <summary>The labels file, in the AgOpenGPS folder.</summary>
         public static string FilePath
@@ -208,6 +227,11 @@ namespace AgOpenGPS.AgOpen
             lookedUtc = DateTime.UtcNow;
             string path = FilePath;
             if (!File.Exists(path)) WriteNew(path);
+            if (!upgradeChecked)
+            {
+                upgradeChecked = true;
+                UpgradeOldFile(path);
+            }
 
             DateTime stamp = File.GetLastWriteTimeUtc(path);
             if (names != null && stamp == fileStampUtc) return;
@@ -253,6 +277,56 @@ namespace AgOpenGPS.AgOpen
             Directory.CreateDirectory(Path.GetDirectoryName(path));
             File.WriteAllLines(path, lines, Encoding.UTF8);
             Log.EventWriter("[AgOpen] Button labels file written: " + path);
+        }
+
+        // A file from the first labels version: empty the obvious buttons' lines
+        // (only where they still have that version's words), and mark it as done.
+        private static void UpgradeOldFile(string path)
+        {
+            try
+            {
+                var lines = new List<string>(File.ReadAllLines(path, Encoding.UTF8));
+                foreach (string raw in lines)
+                {
+                    if (raw.Trim().StartsWith(FileVersionStart, StringComparison.Ordinal)) return;
+                }
+
+                string screen = MainScreen;
+                var emptied = new List<string>();
+                for (int i = 0; i < lines.Count; i++)
+                {
+                    string line = lines[i].Trim();
+                    if (line.StartsWith("[", StringComparison.Ordinal))
+                    {
+                        int close = line.IndexOf(']');
+                        if (close > 1) screen = line.Substring(1, close - 1).Trim();
+                        continue;
+                    }
+                    if (line.Length == 0 || line.StartsWith("#", StringComparison.Ordinal)) continue;
+                    if (!string.Equals(screen, MainScreen, StringComparison.OrdinalIgnoreCase)) continue;
+                    int eq = line.IndexOf('=');
+                    if (eq <= 0) continue;
+                    string key = line.Substring(0, eq).Trim();
+                    string label = line.Substring(eq + 1).Trim();
+                    string old;
+                    if (NowUnlabelled.TryGetValue(key, out old) && label == old)
+                    {
+                        lines[i] = key + " =";
+                        emptied.Add(key);
+                    }
+                }
+
+                // The mark goes with the notes at the top (after the first line, the title).
+                int at = lines.Count > 0 && lines[0].Trim().StartsWith("#", StringComparison.Ordinal) ? 1 : 0;
+                while (at < lines.Count && lines[at].Trim().StartsWith("#", StringComparison.Ordinal)) at++;
+                lines.Insert(at, FileVersionNote);
+                File.WriteAllLines(path, lines, Encoding.UTF8);
+                Log.EventWriter("[AgOpen] Button labels file updated: no label for " + (emptied.Count > 0 ? string.Join(", ", emptied) : "(nothing to change)"));
+            }
+            catch (Exception ex)
+            {
+                NoteProblem(ex);
+            }
         }
 
         // Add a button the file doesn't have yet, at the bottom, under its screen.
