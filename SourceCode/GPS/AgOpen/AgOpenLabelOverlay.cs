@@ -47,6 +47,14 @@ namespace AgOpenGPS.AgOpen
         private Bitmap canvas;
         private byte alpha = 255;
 
+        // The window this layer sits over. It owns the layer only as far as Windows
+        // knows (so the layer stays just above it and hides with it), never as a
+        // WinForms owner: AgOpenGPS won't close, and its Field button won't open,
+        // while the main window owns any window (OwnedForms.Any() in
+        // FormGPS_FormClosing and btnJobMenu_Click: "Close all windows first"), and
+        // the layer is only hidden between taps, never closed.
+        private IntPtr ownerHandle = IntPtr.Zero;
+
         public AgOpenLabelOverlay()
         {
             FormBorderStyle = FormBorderStyle.None;
@@ -61,6 +69,8 @@ namespace AgOpenGPS.AgOpen
             {
                 CreateParams cp = base.CreateParams;
                 cp.ExStyle |= Native.WS_EX_LAYERED | Native.WS_EX_TRANSPARENT | Native.WS_EX_NOACTIVATE | Native.WS_EX_TOOLWINDOW;
+                // For a top-level window, the "parent" given to Windows is its owner.
+                if (ownerHandle != IntPtr.Zero) cp.Parent = ownerHandle;
                 return cp;
             }
         }
@@ -86,12 +96,20 @@ namespace AgOpenGPS.AgOpen
         public void ShowLabels(Form owner, Rectangle screenArea, List<AgOpenLabelChip> chips)
         {
             if (IsDisposed) return;
-            if (Bounds != screenArea) Bounds = screenArea;
-            if (!Visible)
+
+            // Windows takes this layer away with its owner's window. If that ever
+            // happened while it was showing, start it afresh.
+            if (!IsHandleCreated && Visible) Visible = false;
+
+            IntPtr wanted = owner != null && !owner.IsDisposed && owner.IsHandleCreated ? owner.Handle : IntPtr.Zero;
+            if (wanted != ownerHandle)
             {
-                if (owner != null && !owner.IsDisposed) Show(owner);
-                else Show();
+                ownerHandle = wanted;
+                if (IsHandleCreated) Native.SetOwner(Handle, wanted);
             }
+
+            if (Bounds != screenArea) Bounds = screenArea;
+            if (!Visible) Show(); // not Show(owner): see ownerHandle
             alpha = 255;
             Render(chips);
         }
@@ -262,6 +280,20 @@ namespace AgOpenGPS.AgOpen
             public const int ULW_ALPHA = 0x00000002;
             public const byte AC_SRC_OVER = 0x00;
             public const byte AC_SRC_ALPHA = 0x01;
+            private const int GWL_HWNDPARENT = -8;
+
+            /// <summary>Make one top-level window owned by another, as far as Windows knows.</summary>
+            public static void SetOwner(IntPtr window, IntPtr owner)
+            {
+                if (IntPtr.Size == 8) SetWindowLongPtr64(window, GWL_HWNDPARENT, owner);
+                else SetWindowLong32(window, GWL_HWNDPARENT, owner.ToInt32());
+            }
+
+            [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")]
+            private static extern IntPtr SetWindowLongPtr64(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
+
+            [DllImport("user32.dll", EntryPoint = "SetWindowLongW")]
+            private static extern int SetWindowLong32(IntPtr hWnd, int nIndex, int dwNewLong);
 
             [StructLayout(LayoutKind.Sequential)]
             public struct POINT
