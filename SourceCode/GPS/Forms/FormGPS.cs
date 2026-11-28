@@ -275,6 +275,8 @@ namespace AgOpenGPS
         /// </summary>
         public CSmartWAS smartWAS;
 
+        public CSteerLogger steerLogger;
+
         #endregion // Class Props and instances
 
         //The method assigned to the PowerModeChanged event call
@@ -407,6 +409,9 @@ namespace AgOpenGPS
 
             //Smart WAS Calibration system
             smartWAS = new CSmartWAS(this);
+
+            //Steer tuning logger (on when Documents\AgOpenGPS\SteerLogs exists)
+            steerLogger = new CSteerLogger(this);
         }
 
         private void FormGPS_Load(object sender, EventArgs e)
