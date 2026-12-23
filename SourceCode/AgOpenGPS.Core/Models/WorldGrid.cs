@@ -54,6 +54,10 @@ namespace AgOpenGPS.Core
 
         public bool HasBingMap => BingMap != null;
 
+        // AgOpen: drawn over the field surface and under the field's own background picture
+        // (the satellite photos behind the map).
+        public Action DrawOverSurface { get; set; }
+
         private GeoTexture2D FloorTexture
         {
             get
@@ -91,6 +95,7 @@ namespace AgOpenGPS.Core
                 GeoCoord uCountvCount = new GeoCoord(eastingMax, northingMin);
                 FloorTexture.DrawRepeatedZ(u0v0, uCountvCount, -0.10, Count);
             }
+            DrawOverSurface?.Invoke();
             _bingMapVisual?.Draw();
         }
 

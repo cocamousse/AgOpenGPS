@@ -30,6 +30,15 @@ namespace AgOpenGPS
         private FormAgOpenJobPrompt agOpenJobPrompt;
         private AgOpenFieldWatch agOpenFieldWatch;
         private AgOpenNearbyFields agOpenNearby;
+        private AgOpenPhotos agOpenPhotos;
+        private AgOpenSatellite agOpenSatellite;
+        private ToolStripMenuItem agOpenPhotosMenuItem;
+        private ToolStripMenuItem agOpenPhotosShowItem;
+        private ToolStripMenuItem agOpenPhotosDrivingItem;
+        private ToolStripMenuItem agOpenPhotosFieldsItem;
+        private ToolStripMenuItem agOpenPhotosStatusItem;
+        private readonly System.Windows.Forms.Timer agOpenPhotosTimer = new System.Windows.Forms.Timer();
+        private bool agOpenWasHome;
         private AgOpenWork agOpenWork;
         private bool agOpenSyncRunning;
 
@@ -153,6 +162,9 @@ namespace AgOpenGPS
             agOpenNearby = new AgOpenNearbyFields(this);
             agOpenNearby.Start();
 
+            // Satellite photos behind the map, kept on the tablet.
+            InitAgOpenPhotos();
+
             Shown += AgOpen_Shown;
             FormClosing += (s, e) =>
             {
@@ -160,6 +172,8 @@ namespace AgOpenGPS
                 if (e.Cancel) return;
                 agOpenFieldWatch.Stop();
                 agOpenNearby.Stop();
+                agOpenPhotosTimer.Stop();
+                if (agOpenPhotos != null) agOpenPhotos.Stop();
                 agOpenGoTimer.Stop();
                 agOpenWork.Stop();
             };
@@ -685,6 +699,143 @@ namespace AgOpenGPS
 
         #endregion
 
+        #region Satellite photos
+
+        private void InitAgOpenPhotos()
+        {
+            try
+            {
+                var photos = new AgOpenPhotos();
+                var satellite = new AgOpenSatellite(this, photos);
+                // At home photos come down by themselves; away from home only with
+                // "Load photos as you drive" on. With the photos off, nothing comes down
+                // unless asked for in the menu.
+                photos.MayLoadForMap = () => satellite.Show && (satellite.LoadWhileDriving || AgOpenAtHome());
+                photos.MayLoadFields = photos.MayLoadForMap;
+                worldGrid.DrawOverSurface = satellite.Draw;
+                agOpenPhotos = photos;
+                agOpenSatellite = satellite;
+            }
+            catch (Exception ex)
+            {
+                Log.EventWriter("[AgOpen] The satellite photos couldn't start: " + ex);
+                return;
+            }
+
+            AddAgOpenPhotosMenu();
+
+            // Every minute: has a field been added or changed? Then its photos are
+            // downloaded (the check is quick when nothing has changed). Coming home, any
+            // missing ones are looked for again.
+            agOpenPhotosTimer.Interval = 60 * 1000;
+            agOpenPhotosTimer.Tick += (s, e) =>
+            {
+                bool home = AgOpenAtHome();
+                bool cameHome = home && !agOpenWasHome;
+                agOpenWasHome = home;
+                AgOpenSaveFieldPhotos(false, cameHome);
+            };
+            agOpenPhotosTimer.Start();
+        }
+
+        /// <summary>
+        /// At home: the hub answers. In v1 it's only reachable on the farm's own network,
+        /// so the tablet is on the farm WiFi. (Asked from the photo loaders' threads too.)
+        /// </summary>
+        internal bool AgOpenAtHome()
+        {
+            HubConnection hub = agOpenHub;
+            return hub != null && hub.State == HubState.Online && DateTime.UtcNow - hub.LastContactUtc < TimeSpan.FromMinutes(2);
+        }
+
+        /// <summary>
+        /// Keep every field's photos (and the ground round it) on the tablet: the missing
+        /// ones are downloaded when that's allowed (see InitAgOpenPhotos), or anywhere when
+        /// asked for in the menu.
+        /// </summary>
+        private void AgOpenSaveFieldPhotos(bool asked, bool again = false)
+        {
+            if (agOpenPhotos == null || isShuttingDown) return;
+            if (!asked && !agOpenSatellite.Show) return;
+            string fields = RegistrySettings.fieldsDirectory;
+            // The open job too: a boundary drawn in it reaches its field only at the next sync.
+            string open = isJobStarted && !string.IsNullOrEmpty(currentFieldDirectory) && !string.IsNullOrEmpty(fields)
+                ? Path.Combine(fields, currentFieldDirectory) : null;
+            agOpenPhotos.SaveFields(() => AgOpenSatellite.FieldBoxes(fields, open), asked, again);
+        }
+
+        // File menu: "Satellite photos", under "AgOpen start screen".
+        private void AddAgOpenPhotosMenu()
+        {
+            try
+            {
+                agOpenPhotosShowItem = new ToolStripMenuItem { Name = "agOpenPhotosShowItem", Text = "Show photos on the map" };
+                agOpenPhotosShowItem.Click += (s, e) =>
+                {
+                    agOpenSatellite.Show = !agOpenSatellite.Show;
+                    Log.EventWriter("[AgOpen] Satellite photos " + (agOpenSatellite.Show ? "on" : "off"));
+                    if (agOpenSatellite.Show) AgOpenSaveFieldPhotos(false);
+                };
+
+                agOpenPhotosDrivingItem = new ToolStripMenuItem { Name = "agOpenPhotosDrivingItem", Text = "Load photos as you drive (uses internet)" };
+                agOpenPhotosDrivingItem.Click += (s, e) =>
+                {
+                    agOpenSatellite.LoadWhileDriving = !agOpenSatellite.LoadWhileDriving;
+                    Log.EventWriter("[AgOpen] Load photos as you drive: " + (agOpenSatellite.LoadWhileDriving ? "on" : "off"));
+                    string text = agOpenSatellite.LoadWhileDriving
+                        ? "On: the photos of wherever you drive are downloaded and kept on the tablet. Away from home this uses the tablet's internet (mobile data)."
+                        : "Off: away from home only the photos already on the tablet are shown, and no internet is used for them. At home they still come down.";
+                    if (!agOpenSatellite.Show) text += " (The photos are switched off at the moment: tap Show photos on the map.)";
+                    TimedMessageBox(AgOpenReadingTime(text), "Satellite photos", text);
+                    if (agOpenSatellite.LoadWhileDriving) AgOpenSaveFieldPhotos(false);
+                };
+
+                agOpenPhotosFieldsItem = new ToolStripMenuItem { Name = "agOpenPhotosFieldsItem", Text = "Download photos for every field now" };
+                agOpenPhotosFieldsItem.Click += (s, e) =>
+                {
+                    if (agOpenPhotos.FieldStatus.Asked)
+                    {
+                        agOpenPhotos.StopSaving();
+                        Log.EventWriter("[AgOpen] Field photos: stopped");
+                        TimedMessageBox(3000, "Satellite photos", "Stopped. The rest come down at home.");
+                        return;
+                    }
+                    AgOpenSaveFieldPhotos(true);
+                    const string text = "Downloading the photos of every field, with the ground round it. This uses whatever internet the tablet has. The progress shows in this menu.";
+                    TimedMessageBox(AgOpenReadingTime(text), "Satellite photos", text);
+                };
+
+                agOpenPhotosStatusItem = new ToolStripMenuItem { Name = "agOpenPhotosStatusItem", Enabled = false, Text = "Fields: not checked yet" };
+                var credit = new ToolStripMenuItem { Name = "agOpenPhotosCreditItem", Enabled = false, Text = "Photos: " + AgOpenPhotos.Credit };
+
+                agOpenPhotosMenuItem = new ToolStripMenuItem { Name = "agOpenPhotosMenuItem", Size = new Size(397, 50), Text = "Satellite photos" };
+                agOpenPhotosMenuItem.DropDownItems.AddRange(new ToolStripItem[]
+                {
+                    agOpenPhotosShowItem, agOpenPhotosDrivingItem, agOpenPhotosFieldsItem, agOpenPhotosStatusItem, credit
+                });
+                agOpenPhotosMenuItem.DropDownOpening += (s, e) => UpdateAgOpenPhotosMenu();
+
+                int index = fileToolStripMenuItem.DropDownItems.IndexOf(agOpenStartMenuItem);
+                fileToolStripMenuItem.DropDownItems.Insert(index + 1, agOpenPhotosMenuItem);
+            }
+            catch (Exception ex)
+            {
+                Log.EventWriter("[AgOpen] The satellite photo menu couldn't be added: " + ex);
+            }
+        }
+
+        private void UpdateAgOpenPhotosMenu()
+        {
+            if (agOpenPhotos == null) return;
+            FieldPhotoStatus status = agOpenPhotos.FieldStatus;
+            agOpenPhotosShowItem.Checked = agOpenSatellite.Show;
+            agOpenPhotosDrivingItem.Checked = agOpenSatellite.LoadWhileDriving;
+            agOpenPhotosFieldsItem.Text = status.Asked ? "Stop downloading field photos" : "Download photos for every field now";
+            agOpenPhotosStatusItem.Text = status.Text;
+        }
+
+        #endregion
+
         #region Sync
 
         /// <summary>
@@ -723,6 +874,7 @@ namespace AgOpenGPS
                 if (agOpenStart != null && !agOpenStart.IsDisposed) agOpenStart.RefreshAfterSync();
                 if (agOpenFieldWatch != null) agOpenFieldWatch.FieldsChanged();
                 if (agOpenNearby != null) agOpenNearby.FieldsChanged();
+                AgOpenSaveFieldPhotos(false);
             }
         }
 
