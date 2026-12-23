@@ -326,6 +326,9 @@ namespace AgOpenGPS
 
                     #endregion
 
+                    // AgOpen: the fields around the tractor, dashed, with their names.
+                    AgOpenDrawNearbyFields();
+
                     #region Boundaries
 
                     if (bnd.bndList.Count > 0 || bnd.isBndBeingMade == true)

@@ -29,6 +29,7 @@ namespace AgOpenGPS
         private FormAgOpenStart agOpenStart;
         private FormAgOpenJobPrompt agOpenJobPrompt;
         private AgOpenFieldWatch agOpenFieldWatch;
+        private AgOpenNearbyFields agOpenNearby;
         private AgOpenWork agOpenWork;
         private bool agOpenSyncRunning;
 
@@ -147,12 +148,18 @@ namespace AgOpenGPS
             // The start screen comes up once the main window is on screen, and
             // "Field detected" starts watching then too.
             agOpenFieldWatch = new AgOpenFieldWatch(this);
+
+            // The fields around the tractor, drawn on the map (field open or not).
+            agOpenNearby = new AgOpenNearbyFields(this);
+            agOpenNearby.Start();
+
             Shown += AgOpen_Shown;
             FormClosing += (s, e) =>
             {
                 // AgOpenGPS cancels the first close to save the field, then closes again.
                 if (e.Cancel) return;
                 agOpenFieldWatch.Stop();
+                agOpenNearby.Stop();
                 agOpenGoTimer.Stop();
                 agOpenWork.Stop();
             };
@@ -275,6 +282,15 @@ namespace AgOpenGPS
                 agOpenStart = null;
                 Log.EventWriter("[AgOpen] The start screen couldn't open: " + ex);
             }
+        }
+
+        /// <summary>
+        /// Draws the fields around the tractor (dashed, with their names): called from
+        /// the map's drawing (oglMain_Paint), under the open field's boundary and lines.
+        /// </summary>
+        internal void AgOpenDrawNearbyFields()
+        {
+            if (agOpenNearby != null) agOpenNearby.Draw();
         }
 
         /// <summary>The tractor's position, or null without a GPS fix.</summary>
@@ -706,6 +722,7 @@ namespace AgOpenGPS
                 agOpenSyncRunning = false;
                 if (agOpenStart != null && !agOpenStart.IsDisposed) agOpenStart.RefreshAfterSync();
                 if (agOpenFieldWatch != null) agOpenFieldWatch.FieldsChanged();
+                if (agOpenNearby != null) agOpenNearby.FieldsChanged();
             }
         }
 
