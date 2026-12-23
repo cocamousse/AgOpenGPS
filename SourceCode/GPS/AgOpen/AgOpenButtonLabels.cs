@@ -81,7 +81,7 @@ namespace AgOpenGPS.AgOpen
     /// </summary>
     public sealed class AgOpenButtonLabels : IMessageFilter
     {
-        private const int MainLabelsMs = 6000;
+        private const int MainLabelsMs = 5000; // after a tap on the map (the user's choice: 5 s)
         private const int FadeMs = 450;
         private const int CheckEveryMs = 100;
         private const int ColumnGap = 10; // between a side column and its labels

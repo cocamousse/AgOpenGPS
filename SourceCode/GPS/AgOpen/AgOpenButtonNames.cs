@@ -43,7 +43,7 @@ namespace AgOpenGPS.AgOpen
             "btnJobMenu = Field",
             "toolStripBtnFieldTools = Field tools",
             "btnAutoSteerConfig = Steer setup",
-            "btnStartAgIO = AgIO",
+            "btnStartAgIO =",
             "btnAgOpenGo =",
             "# Right column",
             "btnAutoSteer = Auto steer",
@@ -121,23 +121,52 @@ namespace AgOpenGPS.AgOpen
             FileVersionNote,
         };
 
-        // Marks a file that already has the obvious buttons left empty, so the
-        // one-time change below never undoes words typed back in by hand.
-        private const string FileVersionNote = "# File version 2: Close, Full screen, Minimize and GO have no label (type words after = to give them one).";
+        // The file's version is marked at the top, so each one-time change below is
+        // made once and never undoes words typed back in by hand. A file with no
+        // mark is from the first labels version (1).
+        private const int FileVersion = 3;
+        private const string FileVersionNote = "# File version 3: no label for Close, Full screen, Minimize, AgIO, GO or anything that deletes (type words after = to give one).";
         private const string FileVersionStart = "# File version";
 
-        // Obvious buttons that get no label (the user's choice), with the words the
-        // first version of the file gave them. A first-version file is changed once:
-        // those lines are emptied if they still have these words.
-        private static readonly Dictionary<string, string> NowUnlabelled = new Dictionary<string, string>(StringComparer.Ordinal)
+        // Main-screen buttons that get no label (the user's choice), by the version
+        // that took it away, with the words the file had before. Those lines are
+        // emptied once, only if they still have those words.
+        private static readonly Dictionary<string, string> UnlabelledInVersion2 = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             { "btnAgOpenGo", "Start screen" },
             { "btnMinimizeMainForm", "Minimize" },
             { "btnMaximizeMainForm", "Full screen" },
             { "btnShutdown", "Close" },
         };
+        private static readonly Dictionary<string, string> UnlabelledInVersion3 = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            { "btnStartAgIO", "AgIO" },
+        };
+
+        // Buttons that delete something get no label, on any screen (the user's rule):
+        // by name (Delete, Remove, Erase, Trash, Clear, Del...), plus the ones with a
+        // delete picture and another name.
+        private static readonly Regex DeleteName = new Regex("(?i:delete|remove|erase|trash|clear)|Del(?=[A-Z0-9_]|$)", RegexOptions.CultureInvariant);
+        private static readonly HashSet<string> DeletePictures = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "btnCancelTouch",                // deletes the touched points (boundary, draw, headland, tramline screens)
+            "FormBoundaryPlayer/btnRestart", // starts the boundary again: trash picture
+        };
 
         private static bool upgradeChecked;
+
+        /// <summary>The button deletes something, so it gets no label.</summary>
+        public static bool Deletes(string screen, string key)
+        {
+            if (string.IsNullOrEmpty(key)) return false;
+            return DeleteName.IsMatch(key) || DeletePictures.Contains(key) || DeletePictures.Contains(screen + "/" + key);
+        }
+
+        // The label a button the file doesn't have yet starts with.
+        private static string NewLabel(string screen, string key)
+        {
+            return Deletes(screen, key) ? "" : AutoName(key);
+        }
 
         /// <summary>The labels file, in the AgOpenGPS folder.</summary>
         public static string FilePath
@@ -162,14 +191,14 @@ namespace AgOpenGPS.AgOpen
                     string label;
                     if (names.TryGetValue(screen, out list) && list.TryGetValue(key, out label)) return label;
 
-                    label = AutoName(key);
+                    label = NewLabel(screen, key);
                     Remember(screen, key, label, screenTitle);
                     return label;
                 }
                 catch (Exception ex)
                 {
                     NoteProblem(ex);
-                    return AutoName(key);
+                    return NewLabel(screen, key);
                 }
             }
         }
@@ -279,17 +308,25 @@ namespace AgOpenGPS.AgOpen
             Log.EventWriter("[AgOpen] Button labels file written: " + path);
         }
 
-        // A file from the first labels version: empty the obvious buttons' lines
-        // (only where they still have that version's words), and mark it as done.
+        // A file from an older labels version: empty the lines of buttons that now get
+        // no label, only where they still have the words that version gave them (so
+        // names changed by hand stay), and mark the file with this version.
         private static void UpgradeOldFile(string path)
         {
             try
             {
                 var lines = new List<string>(File.ReadAllLines(path, Encoding.UTF8));
-                foreach (string raw in lines)
+                int version = 1, versionLine = -1;
+                for (int i = 0; i < lines.Count; i++)
                 {
-                    if (raw.Trim().StartsWith(FileVersionStart, StringComparison.Ordinal)) return;
+                    string note = lines[i].Trim();
+                    if (!note.StartsWith(FileVersionStart, StringComparison.Ordinal)) continue;
+                    versionLine = i;
+                    Match number = Regex.Match(note.Substring(FileVersionStart.Length), "^\\s*([0-9]+)");
+                    if (number.Success) version = int.Parse(number.Groups[1].Value);
+                    break;
                 }
+                if (version >= FileVersion) return;
 
                 string screen = MainScreen;
                 var emptied = new List<string>();
@@ -303,25 +340,39 @@ namespace AgOpenGPS.AgOpen
                         continue;
                     }
                     if (line.Length == 0 || line.StartsWith("#", StringComparison.Ordinal)) continue;
-                    if (!string.Equals(screen, MainScreen, StringComparison.OrdinalIgnoreCase)) continue;
                     int eq = line.IndexOf('=');
                     if (eq <= 0) continue;
                     string key = line.Substring(0, eq).Trim();
                     string label = line.Substring(eq + 1).Trim();
+                    if (label.Length == 0) continue;
+
+                    bool main = string.Equals(screen, MainScreen, StringComparison.OrdinalIgnoreCase);
                     string old;
-                    if (NowUnlabelled.TryGetValue(key, out old) && label == old)
+                    bool empty =
+                        (version < 2 && main && UnlabelledInVersion2.TryGetValue(key, out old) && label == old) ||
+                        (version < 3 && main && UnlabelledInVersion3.TryGetValue(key, out old) && label == old) ||
+                        (version < 3 && Deletes(screen, key) && label == AutoName(key));
+                    if (empty)
                     {
                         lines[i] = key + " =";
-                        emptied.Add(key);
+                        emptied.Add(main ? key : screen + " " + key);
                     }
                 }
 
-                // The mark goes with the notes at the top (after the first line, the title).
-                int at = lines.Count > 0 && lines[0].Trim().StartsWith("#", StringComparison.Ordinal) ? 1 : 0;
-                while (at < lines.Count && lines[at].Trim().StartsWith("#", StringComparison.Ordinal)) at++;
-                lines.Insert(at, FileVersionNote);
+                if (versionLine >= 0)
+                {
+                    lines[versionLine] = FileVersionNote;
+                }
+                else
+                {
+                    // The mark goes with the notes at the top (after the first line, the title).
+                    int at = lines.Count > 0 && lines[0].Trim().StartsWith("#", StringComparison.Ordinal) ? 1 : 0;
+                    while (at < lines.Count && lines[at].Trim().StartsWith("#", StringComparison.Ordinal)) at++;
+                    lines.Insert(at, FileVersionNote);
+                }
                 File.WriteAllLines(path, lines, Encoding.UTF8);
-                Log.EventWriter("[AgOpen] Button labels file updated: no label for " + (emptied.Count > 0 ? string.Join(", ", emptied) : "(nothing to change)"));
+                Log.EventWriter("[AgOpen] Button labels file updated from version " + version + ": no label for "
+                    + (emptied.Count > 0 ? string.Join(", ", emptied) : "(nothing to change)"));
             }
             catch (Exception ex)
             {
