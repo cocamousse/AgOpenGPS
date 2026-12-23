@@ -33,7 +33,9 @@ namespace AgOpenGPS.AgOpen
     ///
     /// Newest jobs come first, and a sync spends at most SecondsPerSync on them (less
     /// if someone is waiting to open a field); the rest follow at the next sync. A
-    /// job is only made here once its field is on this tablet.
+    /// job is only made here once its field is on this tablet. A job folder deleted
+    /// on this tablet stays deleted here (job-folders.json remembers every job folder
+    /// this tablet has had); the job is still on the hub and the other tablets.
     ///
     /// Each job folder also gets agopen-job-hub.json: the hub's record of the job
     /// (sessions, acres, the tablet that started it, auto steer use), for the job
@@ -48,6 +50,7 @@ namespace AgOpenGPS.AgOpen
         public const string CopyFileName = "agopen-job-copy.json";
 
         private const string NewSectionsName = "Sections.hub.tmp";
+        private const string KnownFileName = "job-folders.json"; // in HubSettings.Folder
         private const int SecondsPerSync = 40;
         private const int HeadLength = 64; // as AgOpenWork
 
@@ -142,12 +145,15 @@ namespace AgOpenGPS.AgOpen
 
             Dictionary<string, string> here = JobFolders(context.FieldsDirectory);
             Dictionary<string, string> masters = MasterFolders(context.FieldsDirectory);
+            Dictionary<string, string> known = LoadKnown();
+            int knownBefore = known.Count;
+            foreach (KeyValuePair<string, string> pair in here) known[pair.Key] = Path.GetFileName(pair.Value);
             HashSet<string> queued = JobsWithQueuedRequests(hub);
             string tempRoot = Path.Combine(HubSettings.Folder, "Temp");
             Directory.CreateDirectory(tempRoot);
 
             DateTime until = DateTime.UtcNow.AddSeconds(SecondsPerSync);
-            int later = 0, noField = 0;
+            int later = 0, noField = 0, deletedHere = 0;
             IEnumerable<JObject> newestFirst = jobs.OfType<JObject>()
                 .OrderByDescending(j => (string)j["started_at"] ?? "", StringComparer.Ordinal);
             foreach (JObject entry in newestFirst)
@@ -185,6 +191,10 @@ namespace AgOpenGPS.AgOpen
                         if (RefreshCoverage(settings, key, folder, id, tabletId, context)) result.JobsUpdated++;
                         else result.JobsSkipped++;
                     }
+                    else if (known.ContainsKey(id))
+                    {
+                        deletedHere++; // its folder was deleted on this tablet
+                    }
                     else
                     {
                         JObject field = entry["field"] as JObject;
@@ -202,6 +212,7 @@ namespace AgOpenGPS.AgOpen
                         }
                         string made = MakeJobFolder(settings, key, entry, tabletId, master, context.FieldsDirectory, tempRoot);
                         here[id] = made;
+                        known[id] = Path.GetFileName(made);
                         result.JobsWritten++;
                         Log.EventWriter("[AgOpen] Job brought down from the hub: " + Path.GetFileName(made));
                     }
@@ -212,6 +223,12 @@ namespace AgOpenGPS.AgOpen
                     result.Problems.Add("Job '" + label + "': " + ex.Message);
                     Log.EventWriter("[AgOpen] Bringing job '" + label + "' down failed: " + ex);
                 }
+            }
+            if (known.Count != knownBefore || result.JobsWritten > 0) SaveKnown(known);
+            if (deletedHere > 0)
+            {
+                result.Notes.Add(deletedHere.ToString(CultureInfo.InvariantCulture)
+                    + (deletedHere == 1 ? " job was" : " jobs were") + " deleted on this tablet, so not brought down again.");
             }
             if (later > 0)
             {
@@ -247,6 +264,36 @@ namespace AgOpenGPS.AgOpen
         }
 
         #region Which folders
+
+        // Every job folder this tablet has had: job id, folder name.
+        private static Dictionary<string, string> LoadKnown()
+        {
+            var known = new Dictionary<string, string>(StringComparer.Ordinal);
+            string path = Path.Combine(HubSettings.Folder, KnownFileName);
+            try
+            {
+                JObject json = File.Exists(path) ? HubJson.ParseObject(File.ReadAllText(path)) : null;
+                JObject jobs = json != null ? json["jobs"] as JObject : null;
+                if (jobs != null)
+                {
+                    foreach (JProperty job in jobs.Properties()) known[job.Name] = (string)job.Value ?? "";
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.EventWriter("[AgOpen] Unreadable " + path + ": " + ex.Message);
+            }
+            return known;
+        }
+
+        private static void SaveKnown(Dictionary<string, string> known)
+        {
+            var jobs = new JObject();
+            foreach (KeyValuePair<string, string> pair in known.OrderBy(p => p.Value, StringComparer.OrdinalIgnoreCase)) jobs[pair.Key] = pair.Value;
+            HubFiles.WriteAllTextSafely(Path.Combine(HubSettings.Folder, KnownFileName),
+                new JObject { ["about"] = "Every job folder this tablet has had. One deleted here isn't brought down from the hub again.", ["jobs"] = jobs }
+                    .ToString(Formatting.Indented));
+        }
 
         // Job folders here, by job id (the first folder found for a job).
         private static Dictionary<string, string> JobFolders(string fieldsDirectory)
