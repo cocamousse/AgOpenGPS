@@ -47,14 +47,6 @@ namespace AgOpenGPS.AgOpen
         private Bitmap canvas;
         private byte alpha = 255;
 
-        // The window this layer sits over. It owns the layer only as far as Windows
-        // knows (so the layer stays just above it and hides with it), never as a
-        // WinForms owner: AgOpenGPS won't close, and its Field button won't open,
-        // while the main window owns any window (OwnedForms.Any() in
-        // FormGPS_FormClosing and btnJobMenu_Click: "Close all windows first"), and
-        // the layer is only hidden between taps, never closed.
-        private IntPtr ownerHandle = IntPtr.Zero;
-
         public AgOpenLabelOverlay()
         {
             FormBorderStyle = FormBorderStyle.None;
@@ -69,8 +61,6 @@ namespace AgOpenGPS.AgOpen
             {
                 CreateParams cp = base.CreateParams;
                 cp.ExStyle |= Native.WS_EX_LAYERED | Native.WS_EX_TRANSPARENT | Native.WS_EX_NOACTIVATE | Native.WS_EX_TOOLWINDOW;
-                // For a top-level window, the "parent" given to Windows is its owner.
-                if (ownerHandle != IntPtr.Zero) cp.Parent = ownerHandle;
                 return cp;
             }
         }
@@ -101,17 +91,41 @@ namespace AgOpenGPS.AgOpen
             // happened while it was showing, start it afresh.
             if (!IsHandleCreated && Visible) Visible = false;
 
-            IntPtr wanted = owner != null && !owner.IsDisposed && owner.IsHandleCreated ? owner.Handle : IntPtr.Zero;
-            if (wanted != ownerHandle)
-            {
-                ownerHandle = wanted;
-                if (IsHandleCreated) Native.SetOwner(Handle, wanted);
-            }
-
             if (Bounds != screenArea) Bounds = screenArea;
-            if (!Visible) Show(); // not Show(owner): see ownerHandle
+            if (!Visible)
+            {
+                // Owned by the window it labels, so it stays just above it and hides
+                // with it. The owner is given as a plain window handle, not as the
+                // Form: Show(Form) would also make this a WinForms owned form, and
+                // AgOpenGPS won't close, nor open its Field menu, while the main window
+                // owns any form (OwnedForms.Any(): "Close all windows first"); this
+                // layer is only hidden between taps, never closed.
+                // Show(handle) sets the owner after the window is made, as Show(Form)
+                // does. Setting it any earlier doesn't last: while making a window
+                // with no Form owner and no taskbar button, WinForms gives it a hidden
+                // owner of its own (Form.CreateHandle), and the labels then fell behind
+                // the main screen as soon as it was touched.
+                if (owner != null && !owner.IsDisposed && owner.IsHandleCreated) Show(new WindowHandle(owner.Handle));
+                else Show();
+            }
             alpha = 255;
             Render(chips);
+        }
+
+        /// <summary>A window by its handle alone, to own this layer without being its WinForms owner.</summary>
+        private sealed class WindowHandle : IWin32Window
+        {
+            private readonly IntPtr handle;
+
+            public WindowHandle(IntPtr handle)
+            {
+                this.handle = handle;
+            }
+
+            public IntPtr Handle
+            {
+                get { return handle; }
+            }
         }
 
         private void Render(List<AgOpenLabelChip> chips)
@@ -280,20 +294,6 @@ namespace AgOpenGPS.AgOpen
             public const int ULW_ALPHA = 0x00000002;
             public const byte AC_SRC_OVER = 0x00;
             public const byte AC_SRC_ALPHA = 0x01;
-            private const int GWL_HWNDPARENT = -8;
-
-            /// <summary>Make one top-level window owned by another, as far as Windows knows.</summary>
-            public static void SetOwner(IntPtr window, IntPtr owner)
-            {
-                if (IntPtr.Size == 8) SetWindowLongPtr64(window, GWL_HWNDPARENT, owner);
-                else SetWindowLong32(window, GWL_HWNDPARENT, owner.ToInt32());
-            }
-
-            [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")]
-            private static extern IntPtr SetWindowLongPtr64(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
-
-            [DllImport("user32.dll", EntryPoint = "SetWindowLongW")]
-            private static extern int SetWindowLong32(IntPtr hWnd, int nIndex, int dwNewLong);
 
             [StructLayout(LayoutKind.Sequential)]
             public struct POINT
