@@ -21,7 +21,7 @@ namespace AgOpenGPS.AgOpen
     /// </summary>
     public class AgOpenNearbyFields
     {
-        private const double NearbyM = 3000.0;
+        private const double NearbyM = 1000.0; // the user's choice: further out isn't much use
         private const int CheckEveryMs = 2000;
         private const int ReadFieldsEverySeconds = 30;
 
