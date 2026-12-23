@@ -20,6 +20,14 @@ namespace AgOpenGPS
         {
             try
             {
+                // The Tracks menu panel (flp1) starts out showing, in the middle of the
+                // screen where the designer put it, until the watchdog's one-second tick
+                // hides it. Without GPS that tick stops after about 5 s, and the labels
+                // took the panel for a menu just opened and held it open 10 s, so it
+                // stayed there (the user's tablet with AgIO not connected). Start it
+                // hidden: it's only meant to show when Tracks is pressed.
+                flp1.Visible = false;
+
                 agOpenLabels = new AgOpenButtonLabels(this);
                 agOpenLabels.Start();
                 FormClosing += (s, e) =>
