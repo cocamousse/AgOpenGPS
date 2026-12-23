@@ -112,7 +112,10 @@ namespace AgOpenGPS.AgOpen
         {
             try
             {
-                return JsonConvert.DeserializeObject<HubOutboxItem>(File.ReadAllText(file));
+                // Times in the body stay exactly as written (UTC): read as dates, they'd
+                // go out again in this computer's own time zone.
+                return JsonConvert.DeserializeObject<HubOutboxItem>(File.ReadAllText(file),
+                    new JsonSerializerSettings { DateParseHandling = DateParseHandling.None });
             }
             catch (Exception ex)
             {
