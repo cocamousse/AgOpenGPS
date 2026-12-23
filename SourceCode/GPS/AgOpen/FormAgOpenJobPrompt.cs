@@ -14,6 +14,9 @@ namespace AgOpenGPS.AgOpen
     /// - Start: accept the guess; a fresh job folder is made and opened.
     /// - Change: pick the operation and crop, then Start.
     /// - Fix later at home: start anyway; the hub flags the job for review.
+    /// - Continue: shown when this field has an unfinished job (from any tablet, for
+    ///   the same operation): opens that job, with its coverage so far, instead of
+    ///   starting a fresh one.
     /// A touch anywhere else goes back to the map without opening anything.
     /// It's also shown when "Yes, start a job" is tapped after a field itself was
     /// loaded (masterOpen): Start closes the field and opens a fresh job folder,
@@ -45,6 +48,8 @@ namespace AgOpenGPS.AgOpen
         private readonly PopupTile tileStart;
         private readonly PopupTile tileChange;
         private readonly PopupTile tileFixLater;
+        private readonly PopupTile tileContinue; // null when there's no unfinished job
+        private readonly string continueFolder;
 
         // Change page: pick the operation and crop.
         private readonly PopupLabel labelOperation;
@@ -100,6 +105,28 @@ namespace AgOpenGPS.AgOpen
                 labelNew, labelField, labelGuess, labelEquipment, labelFolder, labelHint, preview, tileStart, tileChange, tileFixLater
             });
 
+            // An unfinished job in this field (this tablet's or another's): continue it.
+            HubConnection hub = mf.agOpenHub;
+            AgOpenJobs.UnfinishedJob unfinished = AgOpenJobs.FindUnfinished(RegistrySettings.fieldsDirectory, masterFolder,
+                guess.Operation, mf.isMetric, hub != null ? hub.Settings.TabletId : "");
+            if (unfinished != null)
+            {
+                continueFolder = unfinished.Folder;
+                tileContinue = Add(new PopupTile
+                {
+                    Wide = true,
+                    Picture = Keep(Properties.Resources.Play),
+                    Title = "Continue " + unfinished.Folder,
+                    Detail = unfinished.Detail
+                });
+                tileContinue.Click += (s, e) =>
+                {
+                    ContinueFolder = continueFolder;
+                    Close();
+                };
+                guessPage.Add(tileContinue);
+            }
+
             // Change page
             labelOperation = Add(new PopupLabel { Font = SmallFont, ForeColor = DimText, Text = "What are you doing?" });
             foreach (string op in guess.Operations)
@@ -129,6 +156,9 @@ namespace AgOpenGPS.AgOpen
 
         /// <summary>What the operator settled on, or null if they went back to the map.</summary>
         public AgOpenJobChoice Choice { get; private set; }
+
+        /// <summary>The unfinished job folder to open instead (Continue), or null.</summary>
+        public string ContinueFolder { get; private set; }
 
         private Image Keep(Image picture)
         {
@@ -261,6 +291,7 @@ namespace AgOpenGPS.AgOpen
             foreach (PopupElement element in guessPage) element.Visible = !change;
             foreach (PopupElement element in changePage) element.Visible = change;
             if (change) PlaceOverMap(0.80, 0.82, new Size(820, 560), new Size(1300, 900));
+            else if (tileContinue != null) PlaceOverMap(0.70, 0.74, new Size(760, 540), new Size(1160, 820));
             else PlaceOverMap(0.66, 0.62, new Size(720, 440), new Size(1120, 700));
             ShowChoices();
             LayoutElements();
@@ -286,16 +317,20 @@ namespace AgOpenGPS.AgOpen
             const int buttonHeight = 80;
             int buttonTop = y + h - buttonHeight;
 
-            // First page: what will happen on the left, the field on the right, buttons along the bottom.
+            // First page: what will happen on the left, the field on the right, then
+            // Continue (if there's an unfinished job), then the buttons along the bottom.
+            int continueHeight = tileContinue != null ? 84 : 0;
+            int contentBottom = buttonTop - gap - (continueHeight > 0 ? continueHeight + gap : 0);
+            if (tileContinue != null) tileContinue.Bounds = new Rectangle(x, buttonTop - gap - continueHeight, w, continueHeight);
             int left = (int)(w * 0.58);
             labelNew.Bounds = new Rectangle(x, y, left, 30);
             labelField.Bounds = new Rectangle(x, y + 30, left, 44);
             labelGuess.Bounds = new Rectangle(x, y + 80, left, 40);
             labelEquipment.Bounds = new Rectangle(x, y + 124, left, 32);
             labelFolder.Bounds = new Rectangle(x, y + 156, left, 32);
-            labelHint.Bounds = new Rectangle(x, y + 192, left, Math.Max(0, buttonTop - gap - (y + 192)));
+            labelHint.Bounds = new Rectangle(x, y + 192, left, Math.Max(0, contentBottom - (y + 192)));
             int previewLeft = x + left + 20;
-            preview.Bounds = new Rectangle(previewLeft, y, Math.Max(40, x + w - previewLeft), Math.Max(40, buttonTop - gap - y));
+            preview.Bounds = new Rectangle(previewLeft, y, Math.Max(40, x + w - previewLeft), Math.Max(40, contentBottom - y));
             int startWidth = (int)(w * 0.36);
             int changeWidth = (int)(w * 0.26);
             tileStart.Bounds = new Rectangle(x, buttonTop, startWidth, buttonHeight);

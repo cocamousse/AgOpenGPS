@@ -226,23 +226,12 @@ namespace AgOpenGPS.AgOpen
             {
                 throw new InvalidOperationException("'" + masterFolder + "' has no Field.txt.");
             }
-            Wgs84 origin = FieldPlaneFiles.LoadOrigin(masterDir);
-
             string name = UniqueFolderName(fieldsDirectory, FolderName(masterFolder, guess, choice, DateTime.Now));
             string jobDir = Path.Combine(fieldsDirectory, name);
             Directory.CreateDirectory(jobDir);
             try
             {
-                FieldPlaneFiles.Save(jobDir, DateTime.Now, origin);
-                foreach (string file in CopiedFiles) CopyIfThere(masterDir, jobDir, file);
-                foreach (string path in Directory.GetFiles(masterDir, "*.rec")) CopyIfThere(masterDir, jobDir, Path.GetFileName(path));
-
-                // Blank coverage, and the files AgOpenGPS expects, as "New from existing" makes them.
-                File.WriteAllText(Path.Combine(jobDir, "Sections.txt"), "");
-                File.WriteAllText(Path.Combine(jobDir, "Contour.txt"), "$Contour" + Environment.NewLine);
-                WriteIfMissing(jobDir, "Flags.txt", "$Flags" + Environment.NewLine + "0" + Environment.NewLine);
-                WriteIfMissing(jobDir, "RecPath.txt", "$RecPath" + Environment.NewLine + "0" + Environment.NewLine);
-                WriteIfMissing(jobDir, "Headlines.txt", "$Headlines" + Environment.NewLine);
+                CopyFromMaster(masterDir, jobDir);
 
                 HubFieldState master = HubFieldState.Load(masterDir);
                 var job = new AgOpenJob
@@ -260,8 +249,7 @@ namespace AgOpenGPS.AgOpen
                     FixLater = choice.FixLater,
                     StartedAt = HubTime(DateTime.UtcNow)
                 };
-                HubFiles.WriteAllTextSafely(Path.Combine(jobDir, AgOpenJob.FileName),
-                    JsonConvert.SerializeObject(job, Formatting.Indented));
+                Save(jobDir, job);
                 return job;
             }
             catch
@@ -277,6 +265,32 @@ namespace AgOpenGPS.AgOpen
                 }
                 throw;
             }
+        }
+
+        /// <summary>
+        /// A job folder's files from its master field: the field's origin, boundary,
+        /// headland, lines, recorded paths, flags and tramlines, with blank coverage
+        /// and the files AgOpenGPS expects, as "New from existing" makes them.
+        /// </summary>
+        public static void CopyFromMaster(string masterDir, string jobDir)
+        {
+            Wgs84 origin = FieldPlaneFiles.LoadOrigin(masterDir);
+            FieldPlaneFiles.Save(jobDir, DateTime.Now, origin);
+            foreach (string file in CopiedFiles) CopyIfThere(masterDir, jobDir, file);
+            foreach (string path in Directory.GetFiles(masterDir, "*.rec")) CopyIfThere(masterDir, jobDir, Path.GetFileName(path));
+
+            File.WriteAllText(Path.Combine(jobDir, "Sections.txt"), "");
+            File.WriteAllText(Path.Combine(jobDir, "Contour.txt"), "$Contour" + Environment.NewLine);
+            WriteIfMissing(jobDir, "Flags.txt", "$Flags" + Environment.NewLine + "0" + Environment.NewLine);
+            WriteIfMissing(jobDir, "RecPath.txt", "$RecPath" + Environment.NewLine + "0" + Environment.NewLine);
+            WriteIfMissing(jobDir, "Headlines.txt", "$Headlines" + Environment.NewLine);
+        }
+
+        /// <summary>Save a job in its folder (agopen-job.json): this is what makes a folder a job folder.</summary>
+        public static void Save(string jobDir, AgOpenJob job)
+        {
+            HubFiles.WriteAllTextSafely(Path.Combine(jobDir, AgOpenJob.FileName),
+                JsonConvert.SerializeObject(job, Formatting.Indented));
         }
 
         /// <summary>What to send the hub when a job starts (PUT /jobs/{id}).</summary>
@@ -355,6 +369,141 @@ namespace AgOpenGPS.AgOpen
         public static string HubTime(DateTime utc)
         {
             return utc.ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture) + "+00:00";
+        }
+
+        #endregion
+
+        #region Unfinished jobs (for the job prompt's Continue)
+
+        /// <summary>How long after it was last worked an unfinished job is still offered.</summary>
+        public const int ContinueDays = 45;
+
+        /// <summary>A job that can be continued: its folder and a line about it.</summary>
+        public class UnfinishedJob
+        {
+            public string Folder = "";
+
+            /// <summary>For example "62% done   ·   worked Dec 21   ·   started on Tablet 2".</summary>
+            public string Detail = "";
+        }
+
+        /// <summary>
+        /// The unfinished job in this field, from any tablet, worked most recently
+        /// (within ContinueDays), for the job prompt's Continue: only jobs with
+        /// coverage, and only the same operation when both are known. Null if none.
+        /// What the hub said at the last sync (agopen-job-hub.json) counts, unless
+        /// this tablet has worked in the job since (it sent coverage the hub's record
+        /// doesn't have yet).
+        /// </summary>
+        public static UnfinishedJob FindUnfinished(string fieldsDirectory, string masterFolder, string operation, bool metric, string tabletId)
+        {
+            try
+            {
+                string masterDir = Path.Combine(fieldsDirectory, masterFolder);
+                HubFieldState master = HubFieldState.Load(masterDir);
+                string fieldId = master != null && !string.IsNullOrEmpty(master.FieldId) ? master.FieldId : null;
+                DateTime oldest = DateTime.UtcNow.AddDays(-ContinueDays);
+
+                UnfinishedJob best = null;
+                DateTime bestTime = DateTime.MinValue;
+                foreach (string dir in Directory.GetDirectories(fieldsDirectory))
+                {
+                    if (!File.Exists(Path.Combine(dir, AgOpenJob.FileName))) continue;
+                    AgOpenJob job = Read(dir);
+                    if (job == null) continue;
+                    bool sameField = string.Equals(job.MasterFolder, masterFolder, StringComparison.OrdinalIgnoreCase)
+                        || (fieldId != null && string.Equals(job.FieldId, fieldId, StringComparison.Ordinal));
+                    if (!sameField) continue;
+                    if (!string.IsNullOrEmpty(operation) && !string.IsNullOrEmpty(job.Operation)
+                        && !string.Equals(operation, job.Operation, StringComparison.OrdinalIgnoreCase)) continue;
+
+                    JObject work = ReadJson(Path.Combine(dir, AgOpenWork.FileName)) ?? new JObject();
+                    JObject hub = ReadJson(Path.Combine(dir, HubJobSync.HubRecordFileName));
+
+                    // Has this tablet sent coverage the hub's record doesn't have yet?
+                    int sentHere = ((int?)work["next_seq"] ?? 0) - 1;
+                    int onHub = -1;
+                    JObject hubCoverage = hub != null ? hub["coverage"] as JObject : null;
+                    if (hubCoverage != null && !string.IsNullOrEmpty(tabletId) && hubCoverage[tabletId] is JObject mine)
+                    {
+                        onHub = (int?)mine["last_seq"] ?? -1;
+                    }
+                    bool localNewer = hub == null || sentHere > onHub;
+
+                    double? percent = (double?)work["percent"];
+                    bool unfinished;
+                    if (localNewer)
+                    {
+                        JToken finished = work["finished_at"];
+                        unfinished = (bool?)work["any_coverage"] == true
+                            && (finished == null || finished.Type == JTokenType.Null || (percent.HasValue && percent.Value < 95));
+                    }
+                    else
+                    {
+                        string status = (string)hub["status"] ?? "";
+                        unfinished = (status == "in_progress" || status == "partial") && ((double?)hub["area_covered_m2"] ?? 0) > 0;
+                        percent = null; // this tablet's share of the field may be out of date
+                    }
+                    if (!unfinished) continue;
+
+                    DateTime last = LastWorked(job, work, hub);
+                    if (last < oldest || last <= bestTime) continue;
+                    bestTime = last;
+                    best = new UnfinishedJob { Folder = Path.GetFileName(dir), Detail = Describe(percent, hub, last, metric, tabletId) };
+                }
+                return best;
+            }
+            catch (Exception ex)
+            {
+                Log.EventWriter("[AgOpen] Couldn't look for unfinished jobs: " + ex.Message);
+                return null;
+            }
+        }
+
+        private static DateTime LastWorked(AgOpenJob job, JObject work, JObject hub)
+        {
+            DateTime last = DateTime.MinValue, t;
+            if (TryTime(job.StartedAt, out t) && t > last) last = t;
+            if (TryTime((string)work["last_coverage_at"], out t) && t > last) last = t;
+            JArray sessions = hub != null ? hub["sessions"] as JArray : null;
+            if (sessions != null)
+            {
+                foreach (JToken session in sessions)
+                {
+                    if (TryTime((string)session["started_at"], out t) && t > last) last = t;
+                    if (TryTime((string)session["ended_at"], out t) && t > last) last = t;
+                }
+            }
+            return last;
+        }
+
+        // "62% done   ·   worked Dec 21   ·   started on Tablet 2"
+        private static string Describe(double? percent, JObject hub, DateTime lastWorked, bool metric, string tabletId)
+        {
+            var parts = new List<string>();
+            if (percent.HasValue && percent.Value > 0)
+            {
+                parts.Add(percent.Value.ToString("N0", CultureInfo.CurrentCulture) + "% done");
+            }
+            else if (hub != null && ((double?)hub["area_covered_m2"] ?? 0) > 0)
+            {
+                parts.Add(AgOpenFields.Area((double)hub["area_covered_m2"], metric) + " done");
+            }
+            parts.Add("worked " + lastWorked.ToLocalTime().ToString("MMM d", CultureInfo.CurrentCulture));
+            JObject tablet = hub != null ? hub["tablet"] as JObject : null;
+            string label = tablet != null ? (string)tablet["label"] : null;
+            if (!string.IsNullOrEmpty(label) && !string.Equals((string)tablet["id"], tabletId, StringComparison.Ordinal))
+            {
+                parts.Add("started on " + label);
+            }
+            return string.Join("   \u00B7   ", parts);
+        }
+
+        private static bool TryTime(string text, out DateTime utc)
+        {
+            utc = DateTime.MinValue;
+            return !string.IsNullOrEmpty(text) && DateTime.TryParse(text, CultureInfo.InvariantCulture,
+                DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out utc);
         }
 
         #endregion

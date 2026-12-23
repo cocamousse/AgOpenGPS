@@ -492,7 +492,15 @@ namespace AgOpenGPS
                 prompt.FormClosed += (s, e) =>
                 {
                     if (agOpenJobPrompt == prompt) agOpenJobPrompt = null;
-                    if (prompt.Choice != null) AgOpenStartJob(folder, guess, prompt.Choice);
+                    if (prompt.ContinueFolder != null)
+                    {
+                        Log.EventWriter("[AgOpen] Continuing job " + prompt.ContinueFolder);
+                        AgOpenOpenField(prompt.ContinueFolder, false);
+                    }
+                    else if (prompt.Choice != null)
+                    {
+                        AgOpenStartJob(folder, guess, prompt.Choice);
+                    }
                 };
                 agOpenJobPrompt = prompt;
                 prompt.Show(this);
@@ -521,7 +529,7 @@ namespace AgOpenGPS
                 prompt.FormClosed += async (s, e) =>
                 {
                     if (agOpenJobPrompt == prompt) agOpenJobPrompt = null;
-                    if (prompt.Choice == null)
+                    if (prompt.Choice == null && prompt.ContinueFolder == null)
                     {
                         Log.EventWriter("[AgOpen] Kept the field '" + folder + "' open without a job");
                         return;
@@ -534,7 +542,15 @@ namespace AgOpenGPS
                             if (manualBtnState == btnStates.On) btnSectionMasterManual.PerformClick();
                             await FileSaveEverythingBeforeClosingField();
                         }
-                        AgOpenStartJob(folder, guess, prompt.Choice);
+                        if (prompt.ContinueFolder != null)
+                        {
+                            Log.EventWriter("[AgOpen] Continuing job " + prompt.ContinueFolder);
+                            AgOpenOpenField(prompt.ContinueFolder, false);
+                        }
+                        else
+                        {
+                            AgOpenStartJob(folder, guess, prompt.Choice);
+                        }
                     }
                     catch (Exception ex)
                     {
@@ -594,6 +610,7 @@ namespace AgOpenGPS
         private async Task AgOpenWaitForSync()
         {
             if (!agOpenSyncRunning) return;
+            HubJobSync.Hurry = true; // jobs still to bring down wait for the next sync
             TimedMessageBox(2000, "AgOpen Hub", "Finishing the sync with the hub...");
             DateTime giveUp = DateTime.UtcNow.AddSeconds(45);
             while (agOpenSyncRunning && DateTime.UtcNow < giveUp)
@@ -662,6 +679,7 @@ namespace AgOpenGPS
         {
             if (agOpenHub == null || !agOpenHub.Settings.IsPaired || agOpenHub.Syncing || agOpenSyncRunning) return;
             agOpenSyncRunning = true;
+            HubJobSync.Hurry = false;
             try
             {
                 HubSyncContext context = AgOpenSyncContext();
@@ -731,6 +749,7 @@ namespace AgOpenGPS
             context.ToolsDirectory = RegistrySettings.toolsDirectory ?? "";
             context.FieldOpen = isJobStarted;
             context.OpenFieldFolder = isJobStarted ? (currentFieldDirectory ?? "") : "";
+            context.OpenFolderNow = () => isJobStarted ? (currentFieldDirectory ?? "") : "";
             context.LoadedVehicle = RegistrySettings.vehicleProfileName ?? "";
             context.LoadedTool = RegistrySettings.toolProfileName ?? "";
             return context;

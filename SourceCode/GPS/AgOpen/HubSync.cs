@@ -19,6 +19,9 @@ namespace AgOpenGPS.AgOpen
         public string OpenFieldFolder = "";
         public bool FieldOpen;
 
+        /// <summary>The field folder open right now ("" if none), asked just before a job folder is rewritten.</summary>
+        public Func<string> OpenFolderNow;
+
         public string LoadedVehicle = "";
         public string LoadedTool = "";
     }
@@ -40,6 +43,14 @@ namespace AgOpenGPS.AgOpen
 
         /// <summary>Fields whose edits on this tablet were sent to the hub.</summary>
         public int FieldEditsSent;
+
+        // Every job on every tablet (HubJobSync).
+        public int JobsOnHub;
+        public int JobsWritten;
+        public int JobsUpdated;
+        public int JobsUnchanged;
+        public int JobsSkipped;
+        public int JobsLeft;
 
         public bool LoadedVehicleChanged;
         public bool LoadedToolChanged;
@@ -66,9 +77,17 @@ namespace AgOpenGPS.AgOpen
             if (FieldEditsSent > 0) text += ", edits sent from " + FieldEditsSent.ToString(CultureInfo.InvariantCulture) + (FieldEditsSent == 1 ? " field" : " fields");
             int profiles = ProfilesReceived + ProfilesSent + ProfilesRemoved;
             if (profiles > 0) text += ", " + profiles.ToString(CultureInfo.InvariantCulture) + " profile changes";
+            if (JobsWritten > 0) text += ", " + Count(JobsWritten, "job", "jobs") + " from other tablets";
+            if (JobsUpdated > 0) text += ", " + Count(JobsUpdated, "job", "jobs") + " brought up to date";
+            if (JobsLeft > 0) text += ", " + Count(JobsLeft, "job", "jobs") + " to come at the next sync";
             if (FieldsSkipped > 0) text += ", " + FieldsSkipped.ToString(CultureInfo.InvariantCulture) + " fields skipped";
             if (Problems.Count > 0) text += ". Problem: " + Problems[0];
             return text;
+        }
+
+        private static string Count(int n, string one, string many)
+        {
+            return n.ToString(CultureInfo.InvariantCulture) + " " + (n == 1 ? one : many);
         }
     }
 
@@ -76,7 +95,8 @@ namespace AgOpenGPS.AgOpen
     /// Brings this tablet up to date with the hub: first queues the field edits
     /// made on this tablet and sends everything waiting in the outbox, then syncs
     /// tractor and implement profiles, then writes every field from the hub into
-    /// the AgOpenGPS Fields folder (never one holding edits the hub hasn't got).
+    /// the AgOpenGPS Fields folder (never one holding edits the hub hasn't got),
+    /// then brings every job from every tablet down as its own job folder (HubJobSync).
     /// </summary>
     public static class HubSync
     {
@@ -112,6 +132,19 @@ namespace AgOpenGPS.AgOpen
 
             HubProfileSync.Run(settings, key, context, result);
             SyncFields(hub, settings, key, context, result);
+
+            // Jobs last: they need their fields here, and can wait for the next sync.
+            try
+            {
+                JObject me = health.Json() as JObject;
+                string tabletId = me != null && !string.IsNullOrEmpty((string)me["tablet_id"]) ? (string)me["tablet_id"] : settings.TabletId;
+                HubJobSync.Run(hub, settings, key, tabletId, context, result);
+            }
+            catch (Exception ex)
+            {
+                result.Problems.Add("Jobs: " + ex.Message);
+                Log.EventWriter("[AgOpen] Bringing jobs down failed: " + ex);
+            }
             result.Completed = true;
             return Finish(result);
         }

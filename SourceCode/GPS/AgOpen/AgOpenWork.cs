@@ -24,7 +24,13 @@ namespace AgOpenGPS.AgOpen
     ///   and the next coverage starts a new one. Driving to the field isn't counted.
     /// - "finished" (95% of the field or more, as AgOpenGPS shows it) or "partly done"
     ///   when the field closes. Continue reopens the job at the hub.
-    /// - "Delete applied area" in AgOpenGPS clears the job's coverage at the hub too.
+    /// - "Delete applied area" in AgOpenGPS clears the job's coverage at the hub too
+    ///   (the coverage this tablet showed: another tablet's work it hadn't got is kept).
+    /// - auto steer use: how far and how long the tractor went on auto steer and by
+    ///   hand, working (sections laying coverage) and moving, sent with the coverage.
+    /// A job folder may hold a copy of a job from another tablet (HubJobSync): it's
+    /// worked the same way, and its coverage brought up to date from the hub is
+    /// never taken for "Delete applied area".
     /// Nothing in AgOpenGPS's own drawing or section control changes.
     /// What's been sent is kept in agopen-work.json in the job folder, so restarts and
     /// power cuts never lose or double anything: a job left open is closed properly
@@ -45,12 +51,18 @@ namespace AgOpenGPS.AgOpen
         private const double FinishedPercent = 95;
         private const int StripsPerBatch = 150;
         private const int HeadLength = 64;
+        private const double MovingKmh = 0.5;
 
         private readonly FormGPS mf;
         private readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
         private Tracked current;
         private string notAJob;
         private bool problemLogged;
+
+        // Auto steer use since the last coverage sent, sampled every second.
+        private readonly System.Windows.Forms.Timer steerTimer = new System.Windows.Forms.Timer();
+        private DateTime lastSteerSample = DateTime.MinValue;
+        private SteerUse steerUse = new SteerUse();
 
         // Field edits: the folder open at the last check, and closed folders whose edits still need sending.
         private string lastOpen;
@@ -120,6 +132,53 @@ namespace AgOpenGPS.AgOpen
 
             [JsonProperty("strips")]
             public List<List<double[]>> Strips { get; set; }
+
+            /// <summary>Auto steer use since the last batch (only on the first batch of a send).</summary>
+            [JsonProperty("steering", NullValueHandling = NullValueHandling.Ignore)]
+            public JObject Steering { get; set; }
+        }
+
+        // Distance (m) and time (s) on auto steer and by hand.
+        private class SteerPart
+        {
+            public double AutoM, ManualM, AutoS, ManualS;
+
+            public void Add(bool auto, double metres, double seconds)
+            {
+                if (auto)
+                {
+                    AutoM += metres;
+                    AutoS += seconds;
+                }
+                else
+                {
+                    ManualM += metres;
+                    ManualS += seconds;
+                }
+            }
+
+            public JObject ToJson()
+            {
+                return new JObject
+                {
+                    ["auto_m"] = Math.Round(AutoM, 1),
+                    ["manual_m"] = Math.Round(ManualM, 1),
+                    ["auto_s"] = Math.Round(AutoS, 1),
+                    ["manual_s"] = Math.Round(ManualS, 1)
+                };
+            }
+        }
+
+        // "working": the sections laying coverage; "moving": any time the tractor moves.
+        private class SteerUse
+        {
+            public SteerPart Working = new SteerPart();
+            public SteerPart Moving = new SteerPart();
+
+            public bool Any
+            {
+                get { return Moving.AutoS + Moving.ManualS > 0; }
+            }
         }
 
         public AgOpenWork(FormGPS mf)
@@ -127,6 +186,8 @@ namespace AgOpenGPS.AgOpen
             this.mf = mf;
             timer.Interval = CheckEverySeconds * 1000;
             timer.Tick += (s, e) => Safely(CheckNow);
+            steerTimer.Interval = 1000;
+            steerTimer.Tick += (s, e) => Safely(SampleSteering);
         }
 
         /// <summary>Start following jobs. A job left open last time (power cut) is closed first.</summary>
@@ -134,12 +195,14 @@ namespace AgOpenGPS.AgOpen
         {
             Safely(CloseLeftoverJob);
             timer.Start();
+            steerTimer.Start();
         }
 
         /// <summary>AgOpenGPS is closing (the field has been saved): send the rest and close the job.</summary>
         public void Stop()
         {
             timer.Stop();
+            steerTimer.Stop();
             Tracked closing = current;
             current = null;
             if (closing != null) Close(closing);
@@ -273,6 +336,7 @@ namespace AgOpenGPS.AgOpen
 
             // Opened since the last check.
             tracked.OpenedUtc = DateTime.UtcNow.AddSeconds(-CheckEverySeconds);
+            steerUse = new SteerUse();
             NoteOpenJob(folder);
             Log.EventWriter("[AgOpen] Sending the work in job " + folder + " to the hub");
             return tracked;
@@ -298,6 +362,46 @@ namespace AgOpenGPS.AgOpen
                 EndSession(hub, tracked);
                 SaveState(tracked);
             }
+        }
+
+        // Every second while a job is followed: was the tractor moving, were the
+        // sections laying coverage, and was auto steer on?
+        private void SampleSteering()
+        {
+            DateTime now = DateTime.UtcNow;
+            double seconds = lastSteerSample == DateTime.MinValue ? 0 : (now - lastSteerSample).TotalSeconds;
+            lastSteerSample = now;
+            if (current == null || mf.IsDisposed || !mf.isJobStarted) return;
+            if (seconds <= 0 || seconds > 5) return; // the first look, or AgOpenGPS was busy (a dialog, a save)
+
+            double kmh = Math.Abs(mf.avgSpeed);
+            if (double.IsNaN(kmh) || double.IsInfinity(kmh) || kmh < MovingKmh || kmh > 80) return;
+            double metres = kmh / 3.6 * seconds;
+            bool auto = mf.isBtnAutoSteerOn;
+            steerUse.Moving.Add(auto, metres, seconds);
+
+            bool working = false;
+            if (mf.triStrip != null)
+            {
+                foreach (CPatches strip in mf.triStrip)
+                {
+                    if (strip != null && strip.isDrawing)
+                    {
+                        working = true;
+                        break;
+                    }
+                }
+            }
+            if (working) steerUse.Working.Add(auto, metres, seconds);
+        }
+
+        // The auto steer use since the last send, for the next batch (null if none).
+        private JObject TakeSteering()
+        {
+            if (!steerUse.Any) return null;
+            var steering = new JObject { ["working"] = steerUse.Working.ToJson(), ["moving"] = steerUse.Moving.ToJson() };
+            steerUse = new SteerUse();
+            return steering;
         }
 
         // The field closed (or AgOpenGPS is closing, or it was left open by a power cut):
@@ -363,15 +467,21 @@ namespace AgOpenGPS.AgOpen
                 head = ReadText(stream, 0, Math.Min(HeadLength, length));
 
                 // "Delete applied area" empties Sections.txt: clear the job's coverage at the hub too.
+                // (Unless the sync just brought the job's coverage up to date from the hub.)
                 bool rewritten = length < state.Offset
                     || (state.Offset > 0 && state.Head != null && !head.StartsWith(state.Head, StringComparison.Ordinal));
+                if (rewritten && TookOnHubCopy(tracked, head, length)) rewritten = false;
                 if (rewritten)
                 {
                     Log.EventWriter("[AgOpen] The coverage in job " + tracked.Folder + " was deleted: clearing it at the hub");
                     if (state.JobSent && state.AnyCoverage)
                     {
                         hub.Enqueue("POST", "/jobs/" + tracked.Job.JobId + "/coverage/clear",
-                            new JObject { ["cleared_at"] = AgOpenJobs.HubTime(DateTime.UtcNow) },
+                            new JObject
+                            {
+                                ["cleared_at"] = AgOpenJobs.HubTime(DateTime.UtcNow),
+                                ["upto"] = HubJobSync.ClearUpTo(tracked.Directory, state.NextSeq)
+                            },
                             "clear coverage " + tracked.Folder);
                     }
                     state.Offset = 0;
@@ -411,6 +521,7 @@ namespace AgOpenGPS.AgOpen
             if (state.SessionId == null) StartSession(hub, tracked, recorded);
 
             string recordedAt = AgOpenJobs.HubTime(recorded);
+            JObject steering = TakeSteering();
             for (int start = 0; start < strips.Count; start += StripsPerBatch)
             {
                 var batch = new CoverageBatch
@@ -418,7 +529,8 @@ namespace AgOpenGPS.AgOpen
                     Seq = state.NextSeq++,
                     SessionId = state.SessionId,
                     RecordedAt = recordedAt,
-                    Strips = strips.GetRange(start, Math.Min(StripsPerBatch, strips.Count - start))
+                    Strips = strips.GetRange(start, Math.Min(StripsPerBatch, strips.Count - start)),
+                    Steering = start == 0 ? steering : null
                 };
                 hub.Enqueue("POST", "/jobs/" + tracked.Job.JobId + "/coverage",
                     new JObject { ["batches"] = new JArray(JObject.FromObject(batch)) },
@@ -429,6 +541,29 @@ namespace AgOpenGPS.AgOpen
             state.AnyCoverage = true;
             state.FinishedAt = null; // more work after a finish: it's finished again when the field closes
             SaveState(tracked);
+        }
+
+        // Sections.txt was rewritten by the sync with the job's coverage from the hub
+        // (another tablet's work came down), not emptied by "Delete applied area":
+        // the job folder's saved state already matches the new file. Take that on, so
+        // nothing is cleared or sent again. (The sync never rewrites a job that's open,
+        // but a field opened while a sync is finishing could just miss that check.)
+        private static bool TookOnHubCopy(Tracked tracked, string head, long length)
+        {
+            HubJobSync.FinishRewrite(tracked.Directory);
+            WorkState saved = LoadState(tracked.Directory);
+            WorkState state = tracked.State;
+            if (string.IsNullOrEmpty(saved.Head) || length < saved.Offset || !head.StartsWith(saved.Head, StringComparison.Ordinal)) return false;
+            if (saved.Head == state.Head && saved.Offset == state.Offset) return false;
+
+            state.Offset = saved.Offset;
+            state.Head = saved.Head;
+            state.NextSeq = Math.Max(state.NextSeq, saved.NextSeq);
+            state.JobSent = state.JobSent || saved.JobSent;
+            state.AnyCoverage = state.AnyCoverage || saved.AnyCoverage;
+            SaveState(tracked);
+            Log.EventWriter("[AgOpen] Job " + tracked.Folder + ": took on its coverage from the hub");
+            return true;
         }
 
         private static string ReadText(FileStream stream, long from, long count)
@@ -592,6 +727,15 @@ namespace AgOpenGPS.AgOpen
             string directory = Path.Combine(RegistrySettings.fieldsDirectory, folder);
             AgOpenJob job = AgOpenJobs.Read(directory);
             if (job == null || string.IsNullOrEmpty(job.JobId)) return null;
+            try
+            {
+                // Coverage from the hub being put in place when the power went: finish that first.
+                HubJobSync.FinishRewrite(directory);
+            }
+            catch (Exception ex)
+            {
+                Log.EventWriter("[AgOpen] Job " + folder + ": couldn't finish taking on its coverage from the hub: " + ex.Message);
+            }
             return new Tracked
             {
                 Folder = folder,
@@ -620,6 +764,24 @@ namespace AgOpenGPS.AgOpen
         {
             HubFiles.WriteAllTextSafely(Path.Combine(tracked.Directory, FileName),
                 JsonConvert.SerializeObject(tracked.State, Formatting.Indented));
+        }
+
+        /// <summary>
+        /// The job folder open now, or left open when AgOpenGPS last stopped (a power
+        /// cut: it's closed at the next start). Null if none.
+        /// </summary>
+        public static string LeftOpenFolder()
+        {
+            try
+            {
+                string path = Path.Combine(HubSettings.Folder, OpenJobFileName);
+                if (!File.Exists(path)) return null;
+                return (string)HubJson.ParseObject(File.ReadAllText(path))["folder"];
+            }
+            catch (Exception)
+            {
+                return null; // being written: the sync checks the open field too
+            }
         }
 
         // Which job is open, so a power cut can be tidied up at the next start.
