@@ -35,7 +35,7 @@ namespace AgOpenGPS.AgOpen
         private static readonly string[] MainDefaults =
         {
             "# Top left",
-            "fileToolStripMenuItem = Menu",
+            "fileToolStripMenuItem =",
             "# Left column",
             "btnNavigationSettings = View",
             "toolStripDropDownButton4 = Tools",
@@ -46,7 +46,7 @@ namespace AgOpenGPS.AgOpen
             "btnStartAgIO =",
             "btnAgOpenGo =",
             "# Right column",
-            "btnAutoSteer = Auto steer",
+            "btnAutoSteer =",
             "btnAutoYouTurn = Auto U-turn",
             "btnSectionMasterAuto = Sections auto",
             "btnSectionMasterManual = Sections manual",
@@ -73,7 +73,7 @@ namespace AgOpenGPS.AgOpen
             "# Top right",
             "btnFieldStats = Field info",
             "btnGPSData = GPS info",
-            "btnChargeStatus = Battery",
+            "btnChargeStatus =",
             "btnMinimizeMainForm =",
             "btnMaximizeMainForm =",
             "btnShutdown =",
@@ -88,13 +88,13 @@ namespace AgOpenGPS.AgOpen
             "# View menu (opened with View)",
             "btnTiltDn = Tilt down",
             "btnTiltUp = Tilt up",
-            "btn2D = 2D",
-            "btn3D = 3D",
+            "btn2D =",
+            "btn3D =",
             "btnN2D = North up",
             "btnGrid = Grid",
             "btnDayNightMode = Day / night",
-            "btnBrightnessDn = Dimmer",
-            "btnBrightnessUp = Brighter",
+            "btnBrightnessDn =",
+            "btnBrightnessUp =",
             "# Recorded path buttons",
             "btnPathGoStop = Drive path",
             "btnResumePath = Resume path",
@@ -102,12 +102,12 @@ namespace AgOpenGPS.AgOpen
             "btnPickPath = Pick path",
             "btnSwapABRecordedPath = Reverse path",
             "# Simulator",
-            "btnResetSim = Reset sim",
-            "btnResetSteerAngle = Center steering",
-            "btnSpeedDn = Slower",
-            "btnSimSpeedUp = Faster",
-            "btnSimSetSpeedToZero = Stop",
-            "btnSimReverseDirection = Turn around",
+            "btnResetSim =",
+            "btnResetSteerAngle =",
+            "btnSpeedDn =",
+            "btnSimSpeedUp =",
+            "btnSimSetSpeedToZero =",
+            "btnSimReverseDirection =",
         };
 
         private static readonly string[] Header =
@@ -162,9 +162,37 @@ namespace AgOpenGPS.AgOpen
             return DeleteName.IsMatch(key) || DeletePictures.Contains(key) || DeletePictures.Contains(screen + "/" + key);
         }
 
+        // Other screens' buttons as the user set them in their labels file
+        // (2026-12-23), so a new file starts the same way. Screen/key = label; an
+        // empty label is no label. Buttons not listed get a name made from the
+        // program's name for them.
+        private static readonly Dictionary<string, string> ScreenDefaults = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            // Save before closing?
+            { "FormSaveOrNot/btnShutDown", "" },
+            { "FormSaveOrNot/btnOk", "" },
+            { "FormSaveOrNot/btnReturn", "" },
+            // Auto steer configuration
+            { "FormSteer/btnClose", "" },
+            // Vehicle / tool profiles
+            { "FormLoadVehicleTool/buttonNewVehicle", "" },
+            { "FormLoadVehicleTool/buttonNewTool", "" },
+            // Quick AB line
+            { "FormQuickAB/btnCancelChoose", "" },
+            { "FormQuickAB/btnzAPlus", "" },
+            { "FormQuickAB/btnzABLine", "" },
+            { "FormQuickAB/btnzABCurve", "" },
+            // Flags
+            { "FormFlags/btnExit", "" },
+            { "FormFlags/btnSouth", "" },
+            { "FormFlags/btnNorth", "" },
+        };
+
         // The label a button the file doesn't have yet starts with.
         private static string NewLabel(string screen, string key)
         {
+            string label;
+            if (ScreenDefaults.TryGetValue(screen + "/" + key, out label)) return label;
             return Deletes(screen, key) ? "" : AutoName(key);
         }
 
